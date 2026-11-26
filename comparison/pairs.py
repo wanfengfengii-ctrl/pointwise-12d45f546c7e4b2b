@@ -66,13 +66,24 @@ def store_pair_set(db: sqlite3.Connection, pair: PairSet) -> None:
     ''', ((*pair.key.values(), edge.source.cue_id, edge.target.cue_id) for edge in pair.edges))
 
 
-def load_pair_set(db: sqlite3.Connection, key: PairKey) -> PairSet | None:
+def load_pair_set(db: sqlite3.Connection, key: PairKey, *, include_withdrawn: bool = False) -> PairSet | None:
     if db.execute('''
         SELECT 1 FROM candidate_pairs WHERE track = ? AND old_id = ? AND new_id = ?
     ''', key.values()).fetchone() is None:
         return None
-    rows = db.execute('''
+    withdrawn_filter = '' if include_withdrawn else '''
+        AND NOT EXISTS (
+            SELECT 1 FROM correction_withdrawn AS w
+            WHERE w.track = candidate_edges.track
+              AND w.old_id = candidate_edges.old_id
+              AND w.new_id = candidate_edges.new_id
+              AND w.source_id = candidate_edges.source_id
+              AND w.target_id = candidate_edges.target_id
+        )
+    '''
+    rows = db.execute(f'''
         SELECT source_id, target_id FROM candidate_edges
-        WHERE track = ? AND old_id = ? AND new_id = ? ORDER BY source_id, target_id
+        WHERE track = ? AND old_id = ? AND new_id = ?{withdrawn_filter}
+        ORDER BY source_id, target_id
     ''', key.values())
     return PairSet(key, tuple(key.edge(source, target) for source, target in rows))

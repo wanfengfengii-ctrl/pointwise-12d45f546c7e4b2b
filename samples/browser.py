@@ -1,5 +1,6 @@
 import json
 import re
+from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -43,7 +44,7 @@ class Browser:
         self.opener = build_opener(HTTPCookieProcessor(CookieJar()))
 
     def visit(self, path: str, fields: dict[str, str] | None = None) -> Response:
-        payload = urlencode(fields).encode('ascii') if fields is not None else None
+        payload = urlencode(fields, doseq=True).encode('utf-8') if fields is not None else None
         try:
             response = self.opener.open(self.origin + path, data=payload, timeout=5)
         except HTTPError as error:
@@ -60,6 +61,9 @@ class Browser:
             fields['target'] = form.options[target]
         return self.visit(form.action, fields)
 
+    def post_fields(self, action: str, fields: dict) -> Response:
+        return self.visit(action, fields)
+
     def publish(self, round_id: str) -> Response:
         overview = self.visit('/round?' + urlencode({'round': round_id}))
         if overview.status != 200:
@@ -71,8 +75,17 @@ class Browser:
 class Form:
     action: str
     source: str | None
-    fields: dict[str, str] = field(default_factory=dict)
+    # 同名隐藏字段（勘误批准表单的多值字段）按出现顺序保留为列表。
+    fields: dict[str, object] = field(default_factory=dict)
     options: dict[str, str] = field(default_factory=dict)
+    checks: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    textareas: dict[str, str] = field(default_factory=dict)
+
+    def hidden(self, name: str):
+        value = self.fields.get(name)
+        if value is None:
+            return []
+        return value if isinstance(value, list) else [value]
 
 
 class _FormParser(HTMLParser):
@@ -80,6 +93,8 @@ class _FormParser(HTMLParser):
         super().__init__()
         self.forms = []
         self.current = None
+        self.textarea_name = None
+        self.textarea_parts = []
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -89,11 +104,32 @@ class _FormParser(HTMLParser):
         if self.current is None:
             return
         if tag == 'input' and attrs.get('type') == 'hidden':
-            self.current.fields[attrs['name']] = attrs['value']
+            name, value = attrs['name'], attrs['value']
+            existing = self.current.fields.get(name)
+            if existing is None:
+                self.current.fields[name] = value
+            elif isinstance(existing, list):
+                existing.append(value)
+            else:
+                self.current.fields[name] = [existing, value]
+        if tag == 'input' and attrs.get('type') == 'checkbox':
+            if 'disabled' not in attrs:
+                self.current.checks[attrs['name']].append(attrs['value'])
         if tag == 'option' and 'data-cue' in attrs and 'disabled' not in attrs:
             self.current.options[attrs['data-cue']] = attrs['value']
+        if tag == 'textarea':
+            self.textarea_name = attrs.get('name')
+            self.textarea_parts = []
+
+    def handle_data(self, data):
+        if self.textarea_name is not None:
+            self.textarea_parts.append(data)
 
     def handle_endtag(self, tag):
+        if tag == 'textarea' and self.current is not None and self.textarea_name is not None:
+            self.current.textareas[self.textarea_name] = ''.join(self.textarea_parts)
+            self.textarea_name = None
+            self.textarea_parts = []
         if tag == 'form':
             self.current = None
 
@@ -107,6 +143,15 @@ def extract_forms(body: str) -> list[Form]:
 
 def choice_form(body: str, source: str) -> Form:
     return next(form for form in extract_forms(body) if form.action == '/confirm' and form.source == source)
+
+
+def correction_form(body: str) -> Form:
+    """勘误预览表单：fields 为隐藏字段，checks 为可勾选的待撤/必保候选。"""
+    return next(form for form in extract_forms(body) if form.action == '/correction/preview')
+
+
+def approval_form(body: str) -> Form:
+    return next(form for form in extract_forms(body) if form.action == '/correction/approve')
 
 
 def proof_number(response: Response) -> int:

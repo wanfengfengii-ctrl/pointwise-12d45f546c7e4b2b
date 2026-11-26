@@ -32,6 +32,10 @@ def round_link(round_id: str) -> str:
     return '/round?' + urlencode({'round': round_id})
 
 
+def correction_link(round_id: str, key) -> str:
+    return '/correction?' + urlencode({'round': round_id, 'old': key.old, 'new': key.new})
+
+
 def _notes(context: DeskContext, cue: Cue) -> str:
     return ''.join(
         f'<div class="note" data-note-id="{note.note_id}">'
@@ -71,7 +75,8 @@ def render_proof_page(context: DeskContext, *, status: str = '', message: str = 
         for cue in context.comparison.new.in_original_order()
     )
     content = (
-        f'<nav><a href="{escape(round_link(context.review_round.round_id))}">本轮稿件与发行</a></nav>'
+        f'<nav><a href="{escape(round_link(context.review_round.round_id))}">本轮稿件与发行</a> · '
+        f'<a href="{escape(correction_link(context.review_round.round_id, key))}">版对勘误</a></nav>'
         f'<h1>字幕对照 {escape(key.old)} → {escape(key.new)}</h1>'
         f'<p>音轨 {escape(key.track)} · 当前稿 {escape(context.current.revision)}</p>{notice}{state}'
         f'<section><h2>正式确认</h2>{history}</section>'
@@ -91,8 +96,11 @@ def render_round_page(overview: RoundOverview) -> str:
     links = []
     for old, new in zip(overview.chain, overview.chain[1:]):
         query = urlencode({'round': review_round.round_id, 'old': old.revision, 'new': new.revision})
+        correction = urlencode({'round': review_round.round_id,
+                                'old': old.revision, 'new': new.revision})
         links.append(f'<li><a href="{escape("/desk?" + query)}">'
-                     f'{escape(old.revision)} → {escape(new.revision)}</a></li>')
+                     f'{escape(old.revision)} → {escape(new.revision)}</a> '
+                     f'(<a href="{escape("/correction?" + correction)}">版对勘误</a>)</li>')
     if not overview.chain:
         return page(title, f'<h1>{escape(title)}</h1><p>该音轨尚未登记稿件。</p>')
     current = overview.chain[-1]

@@ -1,4 +1,5 @@
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from comparison.pairs import CandidateEdge, PairKey
@@ -17,6 +18,13 @@ class ReviewChoice:
     round_id: str
     pair: PairKey
     edge: CandidateEdge
+
+
+@dataclass(frozen=True)
+class ConfirmationInstance:
+    """一条正式确认的具体实例，sequence 是勘误撤销时识别实例的依据。"""
+    sequence: int
+    choice: ReviewChoice
 
 
 def initialize_review_history(db: sqlite3.Connection) -> None:
@@ -70,12 +78,24 @@ def append_confirmation(db: sqlite3.Connection, choice: ReviewChoice) -> None:
 
 
 def list_confirmations(db: sqlite3.Connection, round_id: str) -> tuple[ReviewChoice, ...]:
+    return tuple(item.choice for item in list_confirmation_instances(db, round_id))
+
+
+def list_confirmation_instances(db: sqlite3.Connection, round_id: str) -> tuple[ConfirmationInstance, ...]:
     rows = db.execute('''
-        SELECT track, old_id, new_id, source_id, target_id
+        SELECT sequence, track, old_id, new_id, source_id, target_id
         FROM review_confirmations WHERE round_id = ? ORDER BY sequence
     ''', (round_id,))
-    choices = []
-    for track, old, new, source, target in rows:
+    instances = []
+    for sequence, track, old, new, source, target in rows:
         pair = PairKey(track, old, new)
-        choices.append(ReviewChoice(round_id, pair, pair.edge(source, target)))
-    return tuple(choices)
+        instances.append(ConfirmationInstance(
+            sequence, ReviewChoice(round_id, pair, pair.edge(source, target))))
+    return tuple(instances)
+
+
+def delete_confirmation_instances(db: sqlite3.Connection, round_id: str, sequences: Iterable[int]) -> None:
+    db.executemany(
+        'DELETE FROM review_confirmations WHERE round_id = ? AND sequence = ?',
+        ((round_id, sequence) for sequence in sequences),
+    )

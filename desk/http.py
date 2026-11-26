@@ -8,6 +8,14 @@ from urllib.parse import urlsplit
 
 from comparison.evidence import initialize_evidence
 from comparison.pairs import initialize_pairs
+from correction.forms import parse_approval_form, parse_correction_form
+from correction.page import (
+    load_correction_context,
+    render_correction_applied,
+    render_correction_page,
+)
+from correction.service import approve_correction, preview_correction
+from correction.storage import initialize_corrections
 from desk.choice_form import ChoiceFormError, parse_choice_form, parse_fields
 from desk.outcomes import render_confirmation_outcome, render_publish_outcome
 from desk.proof_page import page, render_proof_page, render_round_page, render_unavailable_page
@@ -17,7 +25,7 @@ from release.playback import ProofNotFound, build_subtitle_output, read_proof
 from release.print_view import render_printable_proof
 from release.publish import publish_proof
 from review.decisions import confirm_choice
-from review.history import initialize_review_history
+from review.history import initialize_review_history, load_review_round
 from review.notes import initialize_notes
 from transcript.storage import initialize_transcripts, transaction
 
@@ -37,6 +45,7 @@ def initialize_database(path) -> None:
         initialize_notes(db)
         initialize_review_history(db)
         initialize_archive(db)
+        initialize_corrections(db)
 
 
 def _get(db: sqlite3.Connection, path: str, query: str) -> tuple[int, str | dict]:
@@ -52,6 +61,17 @@ def _get(db: sqlite3.Connection, path: str, query: str) -> tuple[int, str | dict
         if context is not None:
             return 200, render_proof_page(context)
         return 404, render_unavailable_page()
+    if path == '/correction':
+        fields = parse_fields(query, ('round', 'old', 'new'))
+        from comparison.pairs import PairKey
+        review_round = load_review_round(db, fields['round'])
+        if review_round is None:
+            return 404, render_unavailable_page('找不到指定校对轮。')
+        key = PairKey(review_round.track, fields['old'], fields['new'])
+        context = load_correction_context(db, key)
+        if context is None:
+            return 404, render_unavailable_page()
+        return 200, render_correction_page(context)
     proof_route = re.fullmatch(r'/proofs/([0-9]{1,19})/(subtitles|print)', path)
     if proof_route:
         identifier, view = proof_route.groups()
@@ -81,6 +101,33 @@ def _post(db: sqlite3.Connection, path: str, body: str) -> tuple[int, str]:
         outcome = publish_proof(db, fields['round'], fields['revision'])
         status = {'published': 201, 'pending': 409, 'unavailable': 404}[outcome.status]
         return status, render_publish_outcome(fields['round'], outcome)
+    if path == '/correction/preview':
+        request = parse_correction_form(body)
+        outcome = preview_correction(db, request)
+        context = load_correction_context(db, request.key)
+        if context is None:
+            return 404, render_unavailable_page()
+        status_code = 200 if outcome.preview.feasible else 200
+        page_status = 'preview' if outcome.preview.feasible else 'conflict'
+        message = ('预览已生成，确认逐轮拟撤清单后再批准。'
+                   if outcome.preview.feasible else '存在冲突，勘误暂不可批准，输入已保留。')
+        return status_code, render_correction_page(
+            context, request=request, outcome=outcome, status=page_status, message=message)
+    if path == '/correction/approve':
+        approval = parse_approval_form(body)
+        outcome = approve_correction(db, approval)
+        context = load_correction_context(db, approval.request.key)
+        if context is None:
+            return 404, render_unavailable_page()
+        if outcome.status == 'applied':
+            return 200, render_correction_applied(context, outcome)
+        if outcome.status == 'stale':
+            return 409, render_correction_page(
+                context, request=approval.request, outcome=outcome,
+                status='stale', message='原批准已失效，以下是按当前现况生成的新预览，请再次明确批准。')
+        return 200, render_correction_page(
+            context, request=approval.request, outcome=outcome,
+            status='conflict', message='存在冲突，勘误暂不可批准，输入已保留。')
     return 404, page('页面未找到', '<h1>页面未找到</h1>')
 
 
