@@ -1,0 +1,13 @@
+{
+  "review": {"conflict_status": 409, "recorded_after_conflict": [["r1", "r2", "A", "X"]], "retry_status": 200},
+  "delivery": {
+    "old_revision": "r1",
+    "old_cues": ["A", "B", "C"],
+    "new_revision": "r3",
+    "rows": [
+      ["U", "r1", "A", "桥名的「东」读 dōng"],
+      ["V", "r1", "B", "在「码头」前停顿"],
+      ["W", "r1", "C", "「回」读 huí"]
+    ]
+  }
+}
